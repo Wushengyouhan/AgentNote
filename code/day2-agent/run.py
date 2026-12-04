@@ -6,28 +6,23 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from tools import run_tool, tool_list_text
+
 ROOT = Path(__file__).resolve().parent
-NOTES_DIR = ROOT / "notes"
 TASKS_PATH = ROOT / "tasks.json"
 MAX_STEPS = 5
-TOOLS = ("search_notes", "write_summary")
 
-SYSTEM = """你是客服笔记助手。你只能使用两个工具。
+SYSTEM = """你是客服笔记助手。你只能使用下面列出的工具。
 
-search_notes
-参数：{"query": "要查找的文字"}
-在固定笔记里做不区分大小写的子串查找，返回命中的行。
-
-write_summary
-参数：{"text": "要写入的摘要"}
-把摘要写成文件。这只表示摘要文件写好了，不表示已经提交退款、发信或转人工。
+工具列表：
+{tools}
 
 每轮只返回一个 JSON 对象，不要使用 Markdown。二选一：
 
-{"thought_summary": "这一步为什么这样做", "type": "tool", "tool": "search_notes", "args": {"query": "退款"}}
-{"thought_summary": "这一步为什么这样做", "type": "final", "answer": "给用户的中文回答"}
+{{"thought_summary": "这一步为什么这样做", "type": "tool", "tool": "search_notes", "args": {{"query": "退款"}}}}
+{{"thought_summary": "这一步为什么这样做", "type": "final", "answer": "给用户的中文回答"}}
 
-搜不到就说明笔记里没有，不要编造规则。回答用中文。"""
+回答用中文。"""
 
 
 # 从 .env 读取配置；系统里已有的同名变量不覆盖。
@@ -40,41 +35,6 @@ def load_env(path):
             continue
         key, value = text.split("=", 1)
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
-
-# 在 notes/ 里按不区分大小写的子串查找，返回命中的每一行。
-def search_notes(query):
-    hits = []
-    needle = query.strip().casefold()
-    if not needle:
-        return {"ok": True, "hits": hits}
-    for path in sorted(NOTES_DIR.glob("*.md")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line and needle in line.casefold():
-                hits.append({"file": path.name, "line": line})
-    return {"ok": True, "hits": hits}
-
-
-# 把摘要写入这一跑的 summary.md，返回路径和字数。
-def write_summary(text, summary_path):
-    summary_path.write_text(text, encoding="utf-8")
-    return {
-        "ok": True,
-        "path": summary_path.relative_to(ROOT).as_posix(),
-        "chars": len(text),
-    }
-
-
-# 执行一个工具。未知工具或执行失败时返回失败观察，不抛出异常。
-def run_tool(name, args, summary_path):
-    try:
-        if name == "search_notes":
-            return search_notes(str(args.get("query", "")))
-        if name == "write_summary":
-            return write_summary(str(args.get("text", "")), summary_path)
-    except OSError as exc:
-        return {"ok": False, "error": "tool_exception", "message": str(exc)}
-    return {"ok": False, "error": "unknown_tool", "message": f"没有这个工具：{name}"}
 
 
 # 从接口返回的 usage 取出输入和输出 token 数。
@@ -97,7 +57,7 @@ def build_messages(task, history, remaining):
     else:
         lines.append("无")
     return [
-        {"role": "system", "content": SYSTEM},
+        {"role": "system", "content": SYSTEM.format(tools=tool_list_text())},
         {"role": "user", "content": "\n".join(lines)},
     ]
 
@@ -184,7 +144,7 @@ def run_task(task, config):
         if decision["type"] == "tool":
             tool = decision["tool"]
             args = decision["args"]
-            observation = run_tool(tool, args, summary_path)
+            observation = run_tool(tool, args, {"summary_path": summary_path})
         else:
             observation = decision["observation"]
 
